@@ -2793,6 +2793,7 @@ class VobizAgentConsole {
 				this.queue_reload_pending = true;
 				return;
 			}
+			this.state.external_calls_only = Boolean(data.external_calls_only);
 			this.state.active_call = data.active_call || null;
 			this.refresh_browser_softphone_call(data.active_call || {});
 			this.state.dispositions = data.dispositions || [];
@@ -3249,6 +3250,7 @@ class VobizAgentConsole {
 			<tr><td colspan="${this.queue_colspan()}" class="text-muted text-center">${frappe.utils.escape_html(this.queue_meta_value('empty_message'))}</td></tr>
 		`);
 		this.render_queue_pagination(filteredRows.length);
+		if (typeof document !== 'undefined') $(document).trigger('vobiz-queue', [this, rows]);
 		this.update_selected_count();
 	}
 
@@ -4109,7 +4111,7 @@ class VobizAgentConsole {
 		this.page.main.find('[data-role="tab-panel"]').html(history.map(row => `
 			<div class="vobiz-history-row">
 				<div>${frappe.datetime.str_to_user(row.creation)}</div>
-				<div>${frappe.utils.escape_html(row.status || '')}</div>
+				<div>${frappe.utils.escape_html(row.provider_label || '')} ${frappe.utils.escape_html(row.status || '')}</div>
 				<div>${frappe.utils.escape_html(row.disposition || row.ai_next_action || row.ai_summary || '')}</div>
 			</div>
 		`).join('') || `<div class="text-muted">${__('No previous interactions')}</div>`);
@@ -4458,7 +4460,12 @@ class VobizAgentConsole {
 				args: {call_log: callLog}
 			}));
 			const call = r.message || {};
-			if (call.name !== callLog || !call.local_reset) throw new Error(__('Local reset was not acknowledged. Please refresh.'));
+			if (call.provider && call.name === callLog) {
+                if (call.terminal) this.handle_call_disconnected(call);
+                else frappe.show_alert(__('Waiting for provider termination confirmation.'));
+                return;
+            }
+            if (call.name !== callLog || !call.local_reset) throw new Error(__('Local reset was not acknowledged. Please refresh.'));
 			this.reset_completed_browser_session(call, owner);
 			this.state.completion_retry_candidate = call.retry_allowed ? Object.assign({}, active, call) : null;
 			this.handle_call_disconnected(Object.assign({}, active, call));
@@ -4724,6 +4731,7 @@ class VobizAgentConsole {
 				this.schedule_whatsapp_sync(0);
 			} else {
 				$body.find('[data-detail-panel]').html(this.workdesk_lead_html(row, context));
+				$(document).trigger('vobiz-workdesk', [this, row, $body]);
 				this.render_workdesk_live_call();
 			}
 		};
@@ -4752,6 +4760,7 @@ class VobizAgentConsole {
 			const call = this.matching_active_call(row);
 			if (this.start_call_in_flight || (call && !this.is_terminal_status(call.status))) return;
 			this.select_workdesk_phone(row, Number($(e.currentTarget).val()));
+			$(document).trigger('vobiz-workdesk', [this, row, $body]);
 			$body.find('[data-workdesk-customer-number]').text(row.phone || __('No phone'));
 		});
 		$body.on('change', '[data-workdesk-status]', (e) => this.save_workdesk_status(row, context, $(e.currentTarget)));
@@ -4879,6 +4888,7 @@ class VobizAgentConsole {
 		const isActive = Boolean(call && call.name && !this.is_terminal_status(call.status));
 		const $buttons = dialog.get_primary_btn().add(dialog.$wrapper.find('.btn-modal-primary'));
 		$buttons
+			.toggle(!this.state.external_calls_only || isActive)
 			.toggleClass('btn-primary', !isActive)
 			.toggleClass('btn-danger', isActive)
 			.prop('disabled', !isActive && Boolean(this.start_call_in_flight))
@@ -4895,6 +4905,7 @@ class VobizAgentConsole {
 		const isActive = Boolean(call && call.name && !this.is_terminal_status(call.status));
 		$body.find('[data-workdesk-phone]').prop('disabled', isActive || Boolean(this.start_call_in_flight));
 		$body.find('[data-workdesk-action="call"]')
+			.toggle(!this.state.external_calls_only || isActive)
 			.toggleClass('btn-primary', !isActive)
 			.toggleClass('btn-success', !isActive)
 			.toggleClass('btn-danger', isActive)
@@ -5071,7 +5082,7 @@ class VobizAgentConsole {
 					<div class="vobiz-live-phone-number">${frappe.utils.escape_html(number || __('No phone'))}</div>
 					<div class="vobiz-softphone-live-chips">
 						<span class="vobiz-softphone-chip ok"><i class="fa fa-plug"></i> ${frappe.utils.escape_html(status)}</span>
-						<span class="vobiz-softphone-chip ok"><i class="fa fa-headphones"></i> ${networkMessage ? __('Checking connection') : (isBrowser ? __('Browser connected') : __('System calling'))}</span>
+						<span class="vobiz-softphone-chip ok"><i class="fa fa-headphones"></i> ${networkMessage ? __('Checking connection') : (call.provider === 'twilio' ? __('Twilio') : isBrowser ? __('Browser connected') : __('System calling'))}</span>
 						<span class="vobiz-softphone-chip ok"><i class="fa fa-volume-up"></i> ${networkMessage ? __('Checking audio connection') : __('Audio active')}<span class="vobiz-softphone-wave"><span></span><span></span><span></span></span></span>
 						${agent ? `<span class="vobiz-softphone-chip"><i class="fa fa-user"></i> ${frappe.utils.escape_html(agent)}</span>` : ''}
 					</div>
@@ -5263,7 +5274,7 @@ class VobizAgentConsole {
 	workdesk_header_html(row, context) {
 		const workdesk = context.workdesk || {};
 		const agent = workdesk.agent || {};
-		const agent_number = agent.agent_mobile || __('Not mapped');
+		const agent_number = agent.external_calls_only ? (frappe.session.user || __('Browser agent')) : (agent.agent_mobile || __('Not mapped'));
 		const customer_number = row.phone || __('No phone');
 		return `
 			<div class="vobiz-workdesk-top">
@@ -5567,6 +5578,7 @@ class VobizAgentConsole {
 						${this.workdesk_field_html(__('Connected'), vobiz.connected || 0)}
 						${this.workdesk_field_html(__('Missed'), vobiz.missed || 0)}
 						${this.workdesk_field_html(__('Latest Status'), (vobiz.latest || {}).status || '')}
+                        ${rows.filter(r => r.provider_label).map(r => this.workdesk_field_html(r.provider_label, [frappe.datetime.str_to_user(r.creation), r.status, r.duration_label].join(' · '))).join('')}
 					</div>
 				</div>
 				<div class="vobiz-workdesk-card">
@@ -6883,7 +6895,12 @@ class VobizAgentConsole {
 	}
 
 	detail_audio_html(history) {
-		const rows = this.call_history_latest_first(history).filter(row => row.recording_available || row.recording_download_url || row.recording_url || row.recording_status);
+		const calls = this.call_history_latest_first(history);
+		const rows = calls.filter(row => row.recording_available || row.recording_download_url || row.recording_url
+			|| (row.recording_status && (row.source_app !== 'twilio_call_hub' || row.recording_status !== 'Not Started')));
+		if (!rows.length && calls.length && calls.every(row => row.source_app === 'twilio_call_hub' && (!row.recording_status || row.recording_status === 'Not Started'))) {
+			return `<div class="text-muted">${__('No recording was requested for these Twilio calls.')}</div>`;
+		}
 		return `
 			<div class="vobiz-audio-list">
 				${rows.map(row => `
@@ -6923,6 +6940,10 @@ class VobizAgentConsole {
 	}
 
 	start_call_for_row(row, patientPhone = null, browserReady = false) {
+		if (this.state.external_calls_only) {
+			frappe.show_alert(__('Vobiz calling is disabled for this agent.'));
+			return Promise.resolve(null);
+		}
 		if (!row) return Promise.resolve();
 		// Only the first caller owns the result (especially manual versus auto-dial).
 		if (this.start_call_in_flight) return Promise.resolve(null);
@@ -7097,6 +7118,10 @@ class VobizAgentConsole {
 	}
 
 	start_auto_dial() {
+		if (this.state.external_calls_only) {
+			frappe.show_alert(__('Vobiz calling is disabled for this agent.'));
+			return;
+		}
 		const rows = this.selected_queue_rows();
 		if (!rows.length) {
 			frappe.msgprint(__('Select at least one lead to start auto dial.'));
@@ -7743,7 +7768,7 @@ class VobizAgentConsole {
 			return;
 		}
 		if (this.should_skip_post_call_disposition(call, { doctype: call.reference_doctype })
-			|| this.state.ai_disposition_enabled || this.state.disposition_prompted_call_log === call.name
+			|| (this.state.ai_disposition_enabled && !call.manual_disposition) || this.state.disposition_prompted_call_log === call.name
 			|| this.state.active_disposition_call_log === call.name) {
 			this.completed_call_contexts.delete(call.name);
 			return;
@@ -7926,7 +7951,7 @@ class VobizAgentConsole {
 		if (this.disposition_opening_call === call.name) this.disposition_opening_call = null;
 		this.state.active_disposition_call_log = call.name;
 		this.state.disposition_prompted_call_log = call.name;
-		if (this.state.ai_disposition_enabled) {
+		if (this.state.ai_disposition_enabled && !call.manual_disposition) {
 			this.state.active_disposition_call_log = null;
 			if (on_done) on_done();
 			return;

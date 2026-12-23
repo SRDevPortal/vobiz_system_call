@@ -58,6 +58,8 @@ def start_call(
         return core_call.start_call(reference_doctype, reference_name, phone_field, phone_number, patient_phone_selected, ndr_encounter=ndr_encounter)
 
     profile = lifecycle.lock_mapping(frappe.session.user)
+    if profile.get("external_calls_only"):
+        frappe.throw(_("Vobiz calling is disabled for this agent."), frappe.PermissionError)
     lifecycle.assert_available(profile)
     system_settings = get_settings()
     call_device = get_call_device(system_settings, profile)
@@ -345,6 +347,9 @@ def retry_call_log(call_log: str, tab_id: str):
     previous = frappe.get_doc("Vobiz Call Log", call_log)
     if previous.user != frappe.session.user:
         frappe.throw(_("Not permitted."))
+    from vobiz_click_to_call.services.external_provider import external, dispatch
+    if external(previous):
+        return dispatch(previous, "retry")
     return start_call(previous.reference_doctype, previous.reference_name,
                       phone_field=None, phone_number=previous.customer_number,
                       patient_phone_selected=1, client_context="agent_console", tab_id=tab_id,

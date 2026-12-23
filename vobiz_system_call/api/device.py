@@ -12,7 +12,7 @@ def validate_mapping(doc, method=None):
         return
     previous = doc.get_doc_before_save()
     changed = not previous or any(doc.get(f) != previous.get(f) for f in (
-        "agent_call_device", "enabled", "browser_softphone_enabled", "agent_mobile",
+        "agent_call_device", "enabled", "external_calls_only", "browser_softphone_enabled", "agent_mobile",
         "browser_softphone_username", "browser_softphone_password", "browser_softphone_endpoint_uri"))
     if not changed:
         return
@@ -20,7 +20,7 @@ def validate_mapping(doc, method=None):
         current = frappe.db.sql("SELECT current_call_log FROM `tabVobiz User Mapping` WHERE name=%s FOR UPDATE", (doc.name,))
         if current and current[0][0]:
             frappe.throw(_("End the active call before changing the agent's call device or connection settings."))
-    if not doc.enabled:
+    if not doc.enabled or doc.get("external_calls_only"):
         return
     settings = get_settings()
     validate_profile(doc, settings)
@@ -55,6 +55,8 @@ def validate_settings(doc, method=None):
     names = frappe.get_all("Vobiz User Mapping", filters={"enabled": 1}, pluck="name", order_by="name asc")
     for name in names:
         mapping = frappe.get_doc("Vobiz User Mapping", name, for_update=True)
+        if mapping.get("external_calls_only"):
+            continue
         device = get_call_device(doc, mapping)
         assert_device_enabled(device, doc)
         if previous and get_call_device(previous, mapping) != device:

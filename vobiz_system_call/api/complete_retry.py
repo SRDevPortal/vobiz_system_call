@@ -31,6 +31,10 @@ def own_call(name):
 
 def check_completion(name):
     """Attempt hangup once, then release locally without awaiting confirmation."""
+    from vobiz_click_to_call.services.external_provider import external, dispatch
+    ref = frappe.db.get_value("Vobiz Call Log", name, ["name","call_key","source_app"], as_dict=True)
+    if ref and external(ref):
+        return dispatch(ref, "complete")
     from vobiz_system_call.api import completion_provider as provider
     mapping, row = own_call(name)
     if provider.prepare(row):

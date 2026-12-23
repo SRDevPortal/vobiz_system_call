@@ -608,6 +608,7 @@ def _select_inbound_agent(primary_user, patient=None, candidate_users=None, list
         route_matches = (queue_includes(mapping.get("queue_source"), "Patient")
                          and patient_matches_mapping(patient, mapping)) if patient is not None else any(source != "Patient" for source in queue_source_options(mapping.get("queue_source")))
         eligible = ((route_matches or listed_only) and device in (CALL_DEVICE_BROWSER_SOFTPHONE, CALL_DEVICE_MOBILE_BRIDGE)
+                    and not mapping.get("external_calls_only")
                     and device_enabled(device, settings) and mapping.get("enabled") != 0
                     and not mapping.current_call_log and mapping.availability_status == "Available"
                     and mapping.accept_calls
